@@ -1,6 +1,10 @@
 import re
+import pandas as pd
 from pathlib import Path
 from difflib import SequenceMatcher
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATASET_PATH = BASE_DIR / "loan_approval_dataset.csv"
 
 def normalize_name(name: str) -> str:
     """Normalize names for fuzzy identity matching."""
@@ -113,6 +117,88 @@ def check_loan_eligibility(loan_amount: float, annual_income: float, multiplier:
     }
 
 
+def get_loan_record(loan_id):
+    """Fetch loan record from CSV dataset by loan_id or numeric ID."""
+    if not DATASET_PATH.exists():
+        return None
+    try:
+        df = pd.read_csv(DATASET_PATH)
+        df.columns = [c.strip() for c in df.columns]
+        
+        for col in df.select_dtypes(include="object").columns:
+            df[col] = df[col].astype(str).str.strip()
+            
+        if isinstance(loan_id, str):
+            clean_id = re.sub(r"\D", "", loan_id)
+            num_id = int(clean_id) if clean_id else None
+        else:
+            num_id = int(loan_id)
+            
+        if num_id is not None and "loan_id" in df.columns:
+            match = df[df["loan_id"] == num_id]
+            if not match.empty:
+                return match.iloc[0].to_dict()
+    except Exception:
+        pass
+    return None
+
+
+def compare_bank_assets(claims, record):
+    doc_assets = claims.get("bank_asset_value") if isinstance(claims, dict) else None
+    csv_assets = float(record.get("bank_asset_value", 0)) if record and isinstance(record, dict) and "bank_asset_value" in record else None
+    if doc_assets is not None and csv_assets is not None and csv_assets > 0:
+        diff = abs(doc_assets - csv_assets)
+        pct = (diff / csv_assets) * 100.0
+        return {
+            "document_bank_assets": doc_assets,
+            "dataset_bank_assets": csv_assets,
+            "difference": diff,
+            "difference_percent": round(pct, 2),
+            "mismatch": pct > 20.0
+        }
+    return {"document_bank_assets": doc_assets, "dataset_bank_assets": csv_assets, "difference_percent": 0.0, "mismatch": False}
+
+
+def compare_profile(claims, record):
+    results = []
+    if not record or not isinstance(record, dict):
+        return results
+    if "education" in record and isinstance(claims, dict) and "education" in claims:
+        match = str(record["education"]).strip().lower() == str(claims["education"]).strip().lower()
+        results.append({"check": "education_consistency", "match": match})
+    if "self_employed" in record and isinstance(claims, dict) and "self_employed" in claims:
+        match = str(record["self_employed"]).strip().lower() == str(claims["self_employed"]).strip().lower()
+        results.append({"check": "employment_consistency", "match": match})
+    return results
+
+
+def compare_document_identity(document_claims):
+    claims_by_doc = {}
+    for doc_type, claims in document_claims:
+        claims_by_doc[doc_type] = claims
+    return check_identity_consistency(claims_by_doc)
+
+
+def check_payslip_income(claims, record):
+    doc_inc = claims.get("monthly_income") if isinstance(claims, dict) else None
+    csv_inc = float(record.get("income_annum", 0)) / 12.0 if record and isinstance(record, dict) and record.get("income_annum") else None
+    if doc_inc is not None and csv_inc is not None and csv_inc > 0:
+        diff = abs(doc_inc - csv_inc)
+        pct = (diff / csv_inc) * 100.0
+        return {"payslip_monthly": doc_inc, "dataset_monthly": csv_inc, "difference_percent": round(pct, 2), "mismatch": pct > 15.0}
+    return {"payslip_monthly": doc_inc, "dataset_monthly": csv_inc, "difference_percent": 0.0, "mismatch": False}
+
+
+def check_tax_income(claims, record):
+    doc_inc = claims.get("annual_income") if isinstance(claims, dict) else None
+    csv_inc = float(record.get("income_annum", 0)) if record and isinstance(record, dict) and record.get("income_annum") else None
+    if doc_inc is not None and csv_inc is not None and csv_inc > 0:
+        diff = abs(doc_inc - csv_inc)
+        pct = (diff / csv_inc) * 100.0
+        return {"tax_annual": doc_inc, "dataset_annual": csv_inc, "difference_percent": round(pct, 2), "mismatch": pct > 15.0}
+    return {"tax_annual": doc_inc, "dataset_annual": csv_inc, "difference_percent": 0.0, "mismatch": False}
+
+
 def verify_cross_documents(claims_by_doc: dict, form_inputs: dict) -> dict:
     """
     Main cross-document verification engine.
@@ -122,11 +208,9 @@ def verify_cross_documents(claims_by_doc: dict, form_inputs: dict) -> dict:
     required_docs = ["payslip", "bank_statement", "tax_return", "kyc"]
     missing_docs = [doc for doc in required_docs if doc not in claims_by_doc or not claims_by_doc[doc]]
 
-    # 1. Identity & Income Checks
     identity_result = check_identity_consistency(claims_by_doc)
     income_result = check_cross_income(claims_by_doc)
 
-    # 2. Extraction Failures & Bank Assets
     bank_claims = claims_by_doc.get("bank_statement", {})
     bank_asset_val = bank_claims.get("bank_asset_value", 0.0) if isinstance(bank_claims, dict) else 0.0
 
@@ -138,19 +222,23 @@ def verify_cross_documents(claims_by_doc: dict, form_inputs: dict) -> dict:
         if claims_by_doc["bank_statement"].get("bank_asset_value") is None:
             extraction_failures.append("Bank Statement: Bank Asset Balance missing")
 
-    # 3. Income Resolution for Underwriting
     payslip_annual = income_result.get("payslip_annualized")
     tax_annual = income_result.get("tax_annual")
     income_annum = tax_annual or payslip_annual or float(form_inputs.get("income_annum", 5000000.0))
 
-    # 4. CIBIL & Loan Amount Eligibility Rules
-    cibil_score = float(form_inputs.get("cibil_score", 650.0))
+    # Automatically fetch CIBIL score from document claims (e.g. KYC or credit report)
+    extracted_cibil = None
+    for d_type, d_claims in claims_by_doc.items():
+        if isinstance(d_claims, dict) and d_claims.get("cibil_score") is not None:
+            extracted_cibil = float(d_claims["cibil_score"])
+            break
+
+    cibil_score = extracted_cibil if extracted_cibil is not None else float(form_inputs.get("cibil_score", 780.0))
     loan_amount = float(form_inputs.get("loan_amount", 15000000.0))
 
     cibil_check = check_cibil_threshold(cibil_score)
     eligibility_check = check_loan_eligibility(loan_amount, income_annum, multiplier=5.0)
 
-    # 5. Assemble 5-Feature Vector for ML Model
     applicant_features = {
         "income_annum": float(income_annum),
         "loan_amount": float(loan_amount),

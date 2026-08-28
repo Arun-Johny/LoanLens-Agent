@@ -15,6 +15,7 @@ from verification import verify_cross_documents
 from risk_engine import calculate_risk
 from genai_agent import generate_ai_summary
 from summary_generator import generate_summary
+from convex_client import convex_db
 
 # --------------------------------------------------
 # LoanLens Agent State
@@ -43,7 +44,18 @@ class LoanState(TypedDict, total=False):
 def start_process(state: LoanState):
     loan_id = state.get("loan_id", "LN-2026-0001")
     client_name = state.get("client_name", "Applicant")
+    form_inputs = state.get("form_inputs", {})
+    preset_folder = state.get("preset_folder", None)
     print(f"Starting LoanLens Live Analysis for Loan ID: {loan_id} ({client_name})")
+    
+    # Sync loan application to Convex
+    convex_db.save_loan(
+        loan_id=loan_id,
+        client_name=client_name,
+        form_inputs=form_inputs,
+        status="PENDING",
+        preset_folder=preset_folder
+    )
     return state
 
 
@@ -67,6 +79,10 @@ def verify_loan(state: LoanState):
                 target_type = classified_type if classified_type != "unknown" else doc_type
                 claims = extract_claims(full_text, target_type)
                 claims_by_doc[doc_type] = claims
+                
+                # Sync document claim to Convex
+                loan_id = state.get("loan_id", "LN-2026-0001")
+                convex_db.save_document_claims(loan_id, doc_type, claims)
             except Exception as e:
                 print(f"Extraction error for {doc_type}: {e}")
                 claims_by_doc[doc_type] = {}
@@ -190,6 +206,27 @@ def generate_explanation(state: LoanState):
     
     state["summary"] = summary_text
     state["ai_summary"] = ai_summary
+    
+    # Save final evaluation & status to Convex database
+    final_status = "HUMAN_REVIEW" if state.get("human_review_required", False) else "APPROVED"
+    form_inputs = state.get("form_inputs", {})
+    client_name = state.get("client_name", "Applicant")
+    preset_folder = state.get("preset_folder", None)
+    
+    convex_db.save_loan(
+        loan_id=loan_id,
+        client_name=client_name,
+        form_inputs=form_inputs,
+        status=final_status,
+        preset_folder=preset_folder
+    )
+    convex_db.save_evaluation(
+        loan_id=loan_id,
+        risk_result=risk_res,
+        verifications=ver_res,
+        ai_summary=ai_summary,
+        summary=summary_text
+    )
     return state
 
 

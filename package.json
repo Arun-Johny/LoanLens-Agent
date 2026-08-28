@@ -1,0 +1,16 @@
+{
+  "name": "loanlens-convex-backend",
+  "version": "1.0.0",
+  "description": "Convex Backend for LoanLens Enterprise Credit Underwriting Engine",
+  "main": "index.js",
+  "scripts": {
+    "convex:dev": "npx convex dev",
+    "convex:deploy": "npx convex deploy"
+  },
+  "dependencies": {
+    "convex": "^1.17.4"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

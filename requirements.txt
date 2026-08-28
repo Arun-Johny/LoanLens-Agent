@@ -1,4 +1,4 @@
-﻿altair==6.2.2
+altair==6.2.2
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.14.2
@@ -81,3 +81,4 @@ watchdog==6.0.0
 websockets==15.0.1
 xxhash==4.0.1
 zstandard==0.25.0
+convex>=0.7.0

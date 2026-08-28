@@ -20,6 +20,7 @@ if str(CORE_DIR) not in sys.path:
 from loan_agent import loan_graph
 from batch_processor import group_documents_by_applicant
 from ml_risk_model import predict_approval
+from convex_client import convex_db
 
 st.set_page_config(
     page_title="LoanLens - Enterprise Banking Risk & Underwriting Platform",
@@ -583,6 +584,16 @@ with st.sidebar:
         label_visibility="collapsed"
     )
 
+    st.markdown('<div class="nav-header">DATABASE BACKEND</div>', unsafe_allow_html=True)
+    if convex_db.is_connected():
+        st.markdown("""<div style="background-color: #064e3b; color: #a7f3d0; padding: 10px 14px; border-radius: 8px; border: 1px solid #059669; margin-bottom: 15px; font-size: 13px; font-weight: 600;">
+        ⚡ Convex Backend: Connected
+        </div>""", unsafe_allow_html=True)
+    else:
+        st.markdown("""<div style="background-color: #1e293b; color: #94a3b8; padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 15px; font-size: 12px;">
+        📦 Convex Engine: Local Fallback Mode
+        </div>""", unsafe_allow_html=True)
+
     st.markdown('<div class="nav-header">LIVE INGESTION PRESETS</div>', unsafe_allow_html=True)
 
     DEMO_PRESETS = {
@@ -844,30 +855,21 @@ with col_left:
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="fintech-card"><div class="card-title-lg"><span>💰 Loan Request & Credit Fields</span></div>', unsafe_allow_html=True)
-    loan_amount_val = 72000000
+    loan_amount_val = 25000000
     if preset and not preset.get("is_batch") and preset.get("loan_amount"):
         loan_amount_val = preset["loan_amount"]
     loan_amount = st.number_input("Requested loan amount (INR)", value=loan_amount_val, step=500000)
 
-    loan_term_val = 20
+    loan_term_val = 10
     if preset and not preset.get("is_batch") and preset.get("loan_term"):
         loan_term_val = preset["loan_term"]
     loan_term = st.number_input("Loan term (years)", value=loan_term_val, min_value=1, max_value=30)
 
-    cibil_val = 612
-    if preset and not preset.get("is_batch") and preset.get("cibil_score"):
-        cibil_val = preset["cibil_score"]
-    cibil_score = st.number_input("CIBIL credit score", min_value=300, max_value=900, value=cibil_val, step=5)
+    cibil_score = preset.get("cibil_score", 780) if (preset and not preset.get("is_batch")) else 780
 
-    st.markdown(
-"""<div class="cibil-pill-container">
-    <div class="cibil-pill cibil-acceptable">700+<br>acceptable</div>
-    <div class="cibil-pill cibil-borderline">650-699<br>borderline</div>
-    <div class="cibil-pill cibil-highrisk">&lt;650 high<br>risk</div>
-</div>
-</div>""",
-        unsafe_allow_html=True
-    )
+    st.markdown("""<div style="background-color: #f1f5f9; color: #475569; padding: 10px 12px; border-radius: 8px; border: 1px solid #cbd5e1; margin-top: 8px; font-size: 12px; font-weight: 500;">
+    🤖 <b>Auto CIBIL Extraction</b>: CIBIL Score is automatically fetched from uploaded KYC/Credit documents.
+    </div></div>""", unsafe_allow_html=True)
 
     st.markdown(
 """<div class="fintech-card">
@@ -955,14 +957,14 @@ f"""<div class="doc-item-row">
                         else:
                             curr_loan_id = f"LN-2026-{random.randint(1000, 9999)}"
 
-                    cibil_val = preset.get("cibil_score", cibil_score) if (preset and not preset.get("is_batch")) else (778 if "1" in app_key else (612 if "4" in app_key else cibil_score))
+                    cibil_val = preset.get("cibil_score", cibil_score) if (preset and not preset.get("is_batch")) else cibil_score
                     
                     form_inputs_dict = {
                         "cibil_score": cibil_val,
                         "loan_amount": preset.get("loan_amount", loan_amount) if (preset and not preset.get("is_batch")) else loan_amount,
                         "loan_term": preset.get("loan_term", loan_term) if (preset and not preset.get("is_batch")) else loan_term,
-                        "income_annum": preset.get("income_annum", 1890000.0) if (preset and not preset.get("is_batch")) else 1890000.0,
-                        "bank_asset_value": preset.get("bank_asset_value", 940000.0) if (preset and not preset.get("is_batch")) else 940000.0
+                        "income_annum": preset.get("income_annum", 9600000.0) if (preset and not preset.get("is_batch")) else 9600000.0,
+                        "bank_asset_value": preset.get("bank_asset_value", 8000000.0) if (preset and not preset.get("is_batch")) else 8000000.0
                     }
                     res = loan_graph.invoke({
                         "loan_id": curr_loan_id,
@@ -1116,6 +1118,18 @@ f"""<div class="app-summary-card {active_class}">
             score_color_class = "kpi-val-red" if risk_score > 50 else "kpi-val-green"
             level_color_class = "kpi-val-red" if risk_level.upper() in ["HIGH", "CRITICAL"] else ("kpi-val-green" if risk_level.upper() == "LOW" else "kpi-val")
 
+            # Determine true composite underwriting decision label
+            overall_dec = risk_res.get("decision") or "MANUAL_REVIEW"
+            if ml_dec == "APPROVE" and risk_score < 35 and not human_review:
+                display_decision = "APPROVED"
+                decision_class = "kpi-val-green"
+            elif overall_dec == "REJECT" or (risk_score >= 80 and not human_review):
+                display_decision = "REJECTED"
+                decision_class = "kpi-val-red"
+            else:
+                display_decision = "MANUAL REVIEW"
+                decision_class = "kpi-val-red"
+
             st.markdown(
 f"""<div class="summary-grid">
     <div class="summary-kpi-card">
@@ -1130,7 +1144,7 @@ f"""<div class="summary-grid">
     </div>
     <div class="summary-kpi-card">
         <div class="kpi-lbl">UNDERWRITING DECISION</div>
-        <div class="kpi-val-big {'kpi-val-green' if ml_dec == 'APPROVE' else 'kpi-val-red'}">{'APPROVED' if ml_dec == 'APPROVE' else 'REJECTED'}</div>
+        <div class="kpi-val-big {decision_class}">{display_decision}</div>
         <div class="kpi-sub">Automated policy decision</div>
     </div>
     <div class="summary-kpi-card">

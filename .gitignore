@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 data/
 .vscode/
+.env.local
+node_modules/
+

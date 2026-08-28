@@ -94,10 +94,10 @@ def group_documents_by_applicant(file_items: list) -> dict:
         claims = extract_claims(full_text, doc_type) if full_text else {}
         extracted_name = claims.get("borrower_name")
 
-        # Fallback name from filename patterns (e.g. loan_1_payslip.pdf -> Applicant 1)
+        # Fallback name from explicit filename patterns (e.g. loan_1_payslip.pdf -> Applicant 1)
         if not extracted_name:
-            match_loan = re.search(r"loan[_\s-]*(\d+)", fname, re.IGNORECASE)
-            match_app = re.search(r"applicant[_\s-]*(\d+)", fname, re.IGNORECASE)
+            match_app = re.search(r"\bapplicant[_\s-]*(\d+)\b", fname, re.IGNORECASE)
+            match_loan = re.search(r"\bloan[_\s-]*(\d+)\b", fname, re.IGNORECASE)
             if match_app:
                 extracted_name = f"Applicant {match_app.group(1)}"
             elif match_loan:
@@ -106,15 +106,28 @@ def group_documents_by_applicant(file_items: list) -> dict:
         # 3. Find or create applicant key
         app_key = find_matching_applicant_key(grouped, extracted_name) if extracted_name else None
 
-        if not app_key:
-            if extracted_name:
-                app_key = normalize_name_key(extracted_name)
-                display_name = extracted_name.strip().title()
-            else:
-                app_key = f"applicant_unidentified_{unnamed_counter}"
-                display_name = f"Unidentified Applicant {unnamed_counter}"
-                unnamed_counter += 1
+        if not app_key and extracted_name:
+            app_key = normalize_name_key(extracted_name)
+            display_name = extracted_name.strip().title()
+            grouped[app_key] = {
+                "client_name": display_name,
+                "uploaded_files": {},
+                "claims_by_doc": {},
+                "file_names": []
+            }
 
+        # If still no key (unidentified name), try adding to an existing bundle if this doc_type is missing
+        if not app_key:
+            for g_key, g_bundle in grouped.items():
+                if doc_type not in g_bundle["uploaded_files"]:
+                    app_key = g_key
+                    break
+
+        # If all existing bundles already have this doc_type or no bundles exist, create a new applicant
+        if not app_key:
+            app_key = f"applicant_unidentified_{unnamed_counter}"
+            display_name = f"Applicant {unnamed_counter}"
+            unnamed_counter += 1
             grouped[app_key] = {
                 "client_name": display_name,
                 "uploaded_files": {},
